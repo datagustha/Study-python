@@ -1,22 +1,15 @@
-#%%
-
-## Bibliotecas
-
-import pandas as pd
 import logging
+import pandas as pd
 
-## configuracao do loggin
-
+# Configuração do logging
 logging.basicConfig(
     level=logging.INFO,
-    format = "%(asctime)s - %(levelname)s - %(message)s", # Data/Hora - Nível - Mensagem
-    datefmt = "%Y-%m-%d %H:%M:%S"
+    format="%(asctime)s - %(levelname)s - %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S"
 )
 
-
-## Dados de vendas
-
-VENDAS  = [
+# Dados de vendas (para teste local)
+VENDAS = [
     {"produto": "Notebook", "categoria": "Eletrônicos", "preco": 3500, "quantidade": 2},
     {"produto": "Mouse", "categoria": "Periféricos", "preco": '80', "quantidade": 5},
     {"produto": "Teclado", "categoria": "Periféricos", "preco": 'cem', "quantidade": 3},
@@ -25,310 +18,188 @@ VENDAS  = [
 ]
 
 
-## Tranformar em DF
+# =====================================================================
+# FUNÇÕES AUXILIARES INTERNAS (Com '_' na frente: uso só neste arquivo)
+# =====================================================================
 
-def _criar_dataframe(lista:list):
-
-    data = lista
-
-    try:
-        
-        df = pd.DataFrame(data)
-
-        logging.info('Criando DF carregados')
-
-
-        if df.empty:
-
-            logging.info('DF não possui dados')
-
-        return df
-
-    except Exception as e:
-        
-        logging.exception(f'Erro ao ciar df: {e}')
-
-def _validar_columns(dataframe:list):
-
-    # 1.1 separar as colunas que iremos usar
-    COLUMNS = ['produto', 'preco', 'quantidade', 'categoria']
-
-    # comecar coluna vazia para evitar erro
-    columns_df = []
-
-    for c in COLUMNS:
+def _validar_lista_vazia(df: pd.DataFrame) -> pd.DataFrame | None:
+    """Verifica se o DataFrame não está vazio."""
+    if df is None or df.empty:
+        logging.warning('[VALIDACAO]: DataFrame está vazio!')
+        return None
+    return df
 
 
-        if c in list(dataframe.columns):
+def _validar_columns(df: pd.DataFrame) -> list[str] | None:
+    """Valida e retorna apenas as colunas obrigatórias."""
+    colunas_esperadas = ['produto', 'preco', 'quantidade', 'categoria']
+    colunas_encontradas = []
 
-            # separar colunas que iremos usar
-            columns_df = [column for column in list(dataframe.columns) if column in COLUMNS]
-
+    for c in colunas_esperadas:
+        if c in df.columns:
+            colunas_encontradas.append(c)
         else:
-
-            # loggin informativo
             logging.error(f'[COLUNA]: "{c}" não foi encontrada')
 
-            continue
-
-        
-
-    if len( columns_df ) < 3:
-
-        #informar que não tem dados
-        logging.info('Há colunas faltantes!')
-
+    if len(colunas_encontradas) < len(colunas_esperadas):
+        logging.error('[COLUNA]: Há colunas obrigatórias faltantes!')
         return None
 
+    return colunas_encontradas
 
-    return columns_df
 
-def _validar_lista_vazia(lista:list):
+def _tratar_numeros(df: pd.DataFrame) -> pd.DataFrame:
+    """Converte preco e quantidade para float, removendo linhas corrompidas."""
+    # [CORREÇÃO 1]: .copy() evita o aviso SettingWithCopyWarning ao alterar colunas
+    dados = df.copy()
+    colunas_para_tratar = [c for c in dados.columns if c in ('preco', 'quantidade')]
 
-    """
-    verifica se uma lista não está vazia
-    """
-
-    dados = lista
-    if len(dados) == 0:
-        
-        logging.info('Sem dados!')    
-        return None
-
-    else:
-        return dados
-
-def _Tratar_numeros(lista:list):
-
-    # 1 - Receber os dados
-    dados = lista
-
-    # 2 - Colunas numericas
-    colunas_dados = dados.columns
-
-    # 3 - Tratar colunas
-    colunas_para_tratar = []
-    for c in colunas_dados:
-        if c in ('preco', 'quantidade'):
-            colunas_para_tratar.append(c)
-
-    # 4 - Tratar dados
     for c in colunas_para_tratar:
-
-        valores = dados[c]
-
-
-        # 4.1 tentar converter para float
+        # 1ª Tentativa (Rápida): tenta converter a coluna inteira de uma vez
         try:
-            
             dados[c] = dados[c].astype(float)
 
-        except:
-
-            # 4.2 - Verificar quem é possivel converter
-            logging.info(f'[TRATANDO]: {c}')
-
-            for idx, valor in valores.items():
-
+        # 2ª Tentativa (Fallback): se der erro, varre linha por linha para limpar
+        except ValueError:
+            logging.warning(f'[TRATANDO]: Valores inválidos encontrados na coluna "{c}"')
+            
+            for idx, valor in dados[c].items():
                 try:
-                    # 4.1 - indices convertidos
-                    valor = float(valor)
-                    # print(f'Convetido: {idx} - {valor}')
+                    float(valor)
+                except (ValueError, TypeError):
+                    logging.warning(f'[REMOVIDO]: Índice {idx} | Coluna "{c}" | Valor "{valor}"')
+                    dados = dados.drop(index=idx)
 
-                except:
-                    # 4.2 - indices para remover
-                    print(f'Não Convetido: {idx} - {valor}')
-
-                    # 4.3 -deleta os indices
-                    dados = dados.drop(index = idx)
-
-                    # 4.4 - converter
-                    dados[c] = dados[c].astype(float)
-            
-    print()
-            
+            # [CORREÇÃO 2]: A conversão agora fica FORA do loop interno!
+            # Só converte a coluna depois que TODAS as linhas inválidas já foram removidas.
+            dados[c] = dados[c].astype(float)
 
     return dados
 
 
-
-def _calcular_faturamento_por_cliente(dados:list):
-
+def _preparar_base_limpa(df: pd.DataFrame) -> pd.DataFrame | None:
     """
-    
-    1 - Criar uma função que calcule o faturamento 
-        de cada produto (preco × quantidade).
-
+    [BOAS PRÁTICAS - DRY (Don't Repeat Yourself)]:
+    Como todas as suas funções abaixo repetiam os mesmos 4 passos iniciais
+    (validar vazio -> validar colunas -> filtrar colunas -> tratar números),
+    engenheiros agrupam isso em uma função interna única para não repetir código.
     """
+    df_valido = _validar_lista_vazia(df)
+    if df_valido is None:
+        return None
+
+    colunas_uteis = _validar_columns(df_valido)
+    if colunas_uteis is None:
+        return None
+
+    df_filtrado = df_valido[colunas_uteis]
+    df_limpo = _tratar_numeros(df_filtrado)
     
-    df_bruto = dados
-
-    # 1.1 valida se a lista não está vazia
-    valida_lista = _validar_lista_vazia(df_bruto)
-
-    # 1.2 funcao para limpeza da base
-    colunas_selecionadas = _validar_columns(df_bruto)
-
-    # 1.3 retornar dataframe com as colunas
-    df_bruto = df_bruto[colunas_selecionadas]
-
-     # 1.4 validar dados
-    dados_limpos = _Tratar_numeros(df_bruto)
+    # Já deixa a coluna 'faturamento' calculada para quem precisar
+    df_limpo['faturamento'] = df_limpo['preco'] * df_limpo['quantidade']
     
-    # 1.4 criar calculo por produto
-    faturamento = dados_limpos['preco'] * dados_limpos["quantidade"]
+    return df_limpo
 
-    # # 1.5 adicionar nova coluna no dataframe
-    dados_limpos['faturamento'] = faturamento
 
-    # # 1.6 orderna resultado
-    logging.info('Dados Faturamento por prduto')
+# =====================================================================
+# FUNÇÕES PÚBLICAS (Sem '_' na frente: feitas para importar no main.py)
+# =====================================================================
 
-    # 1.7 coluna de produto e faturamento
-    dados_limpos = dados_limpos[['produto', 'faturamento']]
-    
-    # 1.8 ordenando pelo valor de faturamento
-    dados_limpos = dados_limpos.sort_values(by='faturamento', ascending= False).reset_index(drop=True)
+# [CORREÇÃO 3]: Removido o '_' inicial das funções que serão importadas no main.py
+def criar_dataframe(lista: list[dict]) -> pd.DataFrame | None:
+    """Transforma uma lista de dicionários em DataFrame."""
+    try:
+        df = pd.DataFrame(lista)
+        logging.info('[DF]: DataFrame criado com sucesso.')
+        return _validar_lista_vazia(df)
+    except Exception as e:
+        logging.exception(f'[ERRO]: Falha ao criar DataFrame: {e}')
+        return None
 
-    return dados_limpos
 
-def _calcular_fat_total(dataframe:list):
-    
-    ## 2- Calcular o faturamento total da loja.
+def calcular_faturamento_por_produto(df: pd.DataFrame) -> pd.DataFrame | None:
+    """1 - Calcula o faturamento de cada produto ordenado do maior para o menor."""
+    dados_limpos = _preparar_base_limpa(df)
+    if dados_limpos is None:
+        return None
 
-    # 2.1 - Receber os dados
-    dados = dataframe
-
-    # 2.1 - Tratar valores
-    dados_tratados = _Tratar_numeros(dados)
-
-    # 2.2 - somar valor
-    total = dados_tratados['preco']*dados_tratados['quantidade'].sum()
-    # total = 1
-
-    return total
-
-def _retornar_melhor_produto(dataframe:list):
-
-    ## 3 - Identificar qual produto gerou o maior faturamento
-    dados = dataframe
-
-    # 3.1 - Verificar se a lista não está vazia
-    validar_lista = _validar_lista_vazia(dados)
-
-    # 3.2 - colunas úteis
-    colunas_uteis = _validar_columns(validar_lista)
-
-    # 3.3 - dados das colunas
-    dados = dados[colunas_uteis]
-
-    # 3.4 - tratar os dados
-    dados_tratados = _Tratar_numeros(dados)
-
-    # 3.4 - calcular faturamento
-    faturamento = dados_tratados['preco'] * dados_tratados['quantidade']
-
-    # 3.5 - colna faturamento
-    dados_tratados['faturamento'] = faturamento
-
-    # 3.6 - ordernar produto por faturamento
-    dados_tratados = dados_tratados.sort_values(by='faturamento', ascending = False).reset_index(drop=True)
-
-    # 3.7 - separar coluna produto e faturamento
-    resultado = dados_tratados[['produto', 'faturamento']]
-
-    # 3.8 - primeiro
-    resultado = resultado.iloc[0].to_dict()
-
+    resultado = (
+        dados_limpos[['produto', 'faturamento']]
+        .sort_values(by='faturamento', ascending=False)
+        .reset_index(drop=True)
+    )
     return resultado
 
-def _calcular_fat_por_categorgia(lista:list):
-    
-    ## 4- Agrupar o faturamento por categoria.
 
-    dados = lista
-    
-    # 4.1 - Verificar se a lista não está vazia
-    validar_lista = _validar_lista_vazia(dados)
+def calcular_fat_total(df: pd.DataFrame) -> float | None:
+    """2 - Calcula o faturamento total da loja."""
+    dados_limpos = _preparar_base_limpa(df)
+    if dados_limpos is None:
+        return None
 
-    # 4.2 - colunas úteis
-    colunas_uteis = _validar_columns(validar_lista)
+    # [CORREÇÃO 4]: Agora soma a coluna 'faturamento' (preco * quantidade) e converte para float puro
+    return float(dados_limpos['faturamento'].sum())
 
-    # 4.3 - dados das colunas
-    dados = dados[colunas_uteis]
 
-    # 4.4 - tratar os dados
-    dados_tratados = _Tratar_numeros(dados)
+def retornar_melhor_produto(df: pd.DataFrame) -> dict | None:
+    """3 - Identifica qual produto gerou o maior faturamento."""
+    dados_limpos = _preparar_base_limpa(df)
+    if dados_limpos is None:
+        return None
 
-    # 4.4 - calcular faturamento
-    faturamento = dados_tratados['preco'] * dados_tratados['quantidade']
+    ordenado = dados_limpos.sort_values(by='faturamento', ascending=False).reset_index(drop=True)
+    return ordenado[['produto', 'faturamento']].iloc[0].to_dict()
 
-    # 4.5 - traze coluna faturamento
-    dados_tratados['faturamento'] = faturamento
 
-    # 4.6 - agrupar por categoria
-    dados_agrupados = dados_tratados.groupby('categoria')['faturamento'].sum().reset_index()
+def calcular_fat_por_categoria(df: pd.DataFrame) -> list[dict] | None:
+    """4 - Agrupa o faturamento por categoria."""
+    dados_limpos = _preparar_base_limpa(df)
+    if dados_limpos is None:
+        return None
 
-    # 4.7 - dados dicionario
-    dados_agrupados = dados_agrupados.to_dict()
+    dados_agrupados = (
+        dados_limpos.groupby('categoria')['faturamento']
+        .sum()
+        .reset_index()
+    )
+    # [CORREÇÃO 5]: orient='records' transforma a tabela em uma lista limpa de dicionários:
+    # [{'categoria': 'Eletrônicos', 'faturamento': 9400.0}, ...]
+    return dados_agrupados.to_dict(orient='records')
 
-    return dados_agrupados
 
-def _resumo_dados(lista: list):
-    ## 5 - Criar uma função que receba uma lista de vendas e retorne um resumo dos resultados.
-    dados = lista
+def resumo_dados(df: pd.DataFrame) -> dict | None:
+    """5 - Retorna um resumo geral das métricas de vendas."""
+    dados_limpos = _preparar_base_limpa(df)
+    if dados_limpos is None:
+        return None
 
-    # 5.1 - Verificar se a lista não está vazia
-    validar_lista = _validar_lista_vazia(dados)
-
-    # 5.2 - Colunas úteis
-    colunas_uteis = _validar_columns(validar_lista)
-
-    # 5.3 - Dados das colunas
-    dados = validar_lista[colunas_uteis].copy()
-
-    # 5.4 - Tratar os dados
-    dados_tratados = _Tratar_numeros(dados)
-
-    # 5.5 - Calcular e adicionar coluna faturamento
-    dados_tratados['faturamento'] = dados_tratados['preco'] * dados_tratados['quantidade']
-
-    # 5.6 - Calcular resumo geral
-    resumo_geral = {
-        'faturamento_total': float(dados_tratados['faturamento'].sum()),
-        'quantidade_total': int(dados_tratados['quantidade'].sum()),
-        'ticket_medio': round(float(dados_tratados['faturamento'].mean()), 2),
-        'maior_venda': float(dados_tratados['faturamento'].max()),
-        'menor_venda': float(dados_tratados['faturamento'].min()),
-        'qtd_vendas': int(dados_tratados['faturamento'].count()),
+    return {
+        'faturamento_total': float(dados_limpos['faturamento'].sum()),
+        'quantidade_total': int(dados_limpos['quantidade'].sum()),
+        'ticket_medio': round(float(dados_limpos['faturamento'].mean()), 2),
+        'maior_venda': float(dados_limpos['faturamento'].max()),
+        'menor_venda': float(dados_limpos['faturamento'].min()),
+        'qtd_vendas': int(dados_limpos['faturamento'].count()),
     }
 
 
-    return resumo_geral
-
-
-
+# =====================================================================
+# BLOCO DE TESTE LOCAL (Só roda ao dar Play diretamente neste arquivo)
+# =====================================================================
 if __name__ == '__main__':
+    df_teste = criar_dataframe(VENDAS)
 
-    # 1 - Criar dataframe
-    df = _criar_dataframe(VENDAS)
+    print("\n--- 1. Faturamento por Produto ---")
+    print(calcular_faturamento_por_produto(df_teste))
 
-    # 2 - Tratar os dados
-    # faturamento_cliente = _calcular_faturamento_por_cliente(df)
-    # print(faturamento_cliente)
+    print("\n--- 2. Faturamento Total ---")
+    print(calcular_fat_total(df_teste))
 
-    # 3 - Resultado Faturamento total
-    # faturamento_total = _calcular_fat_total(df)
-    # print(faturamento_total)
+    print("\n--- 3. Melhor Produto ---")
+    print(retornar_melhor_produto(df_teste))
 
-    # 4 - Melhor produto
-    # melhor_produto = _retornar_melhor_produto(df)
-    # print(melhor_produto)
+    print("\n--- 4. Faturamento por Categoria ---")
+    print(calcular_fat_por_categoria(df_teste))
 
-    # 5 - Faturamento por categoria
-    # faturamento_por_categoria = _calcular_fat_por_categorgia(df)
-    # print(faturamento_por_categoria)
-
-    # 6 - Resumo
-    resumo = _resumo_dados(df)
-    print(resumo)
+    print("\n--- 5. Resumo Geral ---")
+    print(resumo_dados(df_teste))
